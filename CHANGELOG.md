@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.1](https://github.com/apideck-libraries/mcp/compare/v0.33.0...v0.33.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* never resend a write that may have reached the server; add idempotency_key ([#265](https://github.com/apideck-libraries/mcp/issues/265)) ([b7782c3](https://github.com/apideck-libraries/mcp/commit/b7782c3acfe0b98fac306e40afc17b78709d10db))
+
 ## [0.33.0](https://github.com/apideck-libraries/mcp/compare/v0.32.0...v0.33.0) (2026-12-08)
 
 

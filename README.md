@@ -293,7 +293,7 @@ supports, and calls to an unsupported resource return
 `code: "unsupported_resource"`, which means the connector can't serve it, not
 that the result is empty.
 Request schemas omit read-only response fields, while retaining writable linked
-IDs and required path IDs. This does not add idempotency or make write retries safe.
+IDs and required path IDs. To make a write safe to retry, pass `idempotency_key` (see [Idempotency keys](#idempotency-keys)).
 
 You can combine dynamic mode with a scope filter:
 
@@ -466,7 +466,11 @@ The runtime automatically retries failed requests so transient errors don't surf
 - **Retried status codes**: 408, 500, 502, 503, 504
 - **Retried network errors**: `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, and similar
 - **Strategy**: exponential backoff, up to 4 attempts, capped at 30 s
-- **Idempotency**: retries only fire on GET, HEAD, PUT, DELETE, OPTIONS, TRACE — POST/PATCH are not retried automatically
+- **Writes are not sent twice**: GET, HEAD, PUT, DELETE, OPTIONS and TRACE are retried. A POST or PATCH is retried only when it carries an `idempotency_key`, or when the connection failed before the request was sent (`ECONNREFUSED`, `EAI_AGAIN`, `ENETUNREACH`). Without a key, a reset or timeout on a write is returned to the agent, because the record may already exist.
+
+### Idempotency keys
+
+Create and update tools whose API operation accepts an `Idempotency-Key` header take an optional `idempotency_key` argument. Generate one key (a UUID is recommended) per record you mean to create or change, and send the same key with the same body if you retry. The API then writes at most once per key, and the runtime retries the request for you on a timeout or 5xx. Keys are kept for 24 hours, or for the connector's shorter deduplication window. Connectors that cannot honour the key on an operation reject the request with 400 instead of writing without protection. See the parameter description on each tool for the details.
 
 ## Binary Content
 

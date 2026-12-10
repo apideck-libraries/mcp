@@ -92,14 +92,21 @@ const buildUrl = (req) => {
     }
     return url;
 };
+// Network errors raised before the request reached the server: nothing was
+// sent, so resending cannot create a second record. A reset or timeout can
+// happen after the server accepted the request, so those are not in this set.
+const PRE_SEND_NETWORK_CODES = new Set(['ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH']);
 const isIdempotent = (method) => IDEMPOTENT_METHODS.has(method);
-const isRetriableStatus = (status, method) => {
-    if (!RETRIABLE_STATUSES.has(status))
-        return false;
-    if (status === 408)
-        return true;
-    return isIdempotent(method);
-};
+const hasIdempotencyKey = (headers) => headers !== undefined &&
+    Object.entries(headers).some(([name, value]) => name.toLowerCase() === 'idempotency-key' && value !== '');
+/**
+ * A request is safe to resend when its method is idempotent, or when it
+ * carries an Idempotency-Key: the API then writes at most once per key. A POST
+ * or PATCH without a key may already have created or changed a record when the
+ * response was lost, so it is never resent after the server may have seen it.
+ */
+export const isSafeToResend = (method, headers) => isIdempotent(method) || hasIdempotencyKey(headers);
+const isRetriableStatus = (status, method, headers) => RETRIABLE_STATUSES.has(status) && isSafeToResend(method, headers);
 const isNetworkError = (err) => {
     if (!(err instanceof TypeError))
         return false;
@@ -281,11 +288,14 @@ export const callRuntime = async (req, options = {}) => {
                     code: err.cause.code,
                     attempt,
                 });
-                if (attempt < maxAttempts - 1) {
+                const resendable = isSafeToResend(req.method, req.headers) ||
+                    PRE_SEND_NETWORK_CODES.has(err.cause.code);
+                if (resendable && attempt < maxAttempts - 1) {
                     await sleep(computeDelay(attempt, baseDelay, cap), signal);
                     continue;
                 }
-                logger.error('runtime.network-exhausted', {
+                // A write that may have reached the server is returned, not resent.
+                logger.error(resendable ? 'runtime.network-exhausted' : 'runtime.network-write-not-resent', {
                     ...corr,
                     code: err.cause.code,
                 });
@@ -299,7 +309,7 @@ export const callRuntime = async (req, options = {}) => {
         if (resp.ok) {
             return await mapSuccessResponse(resp, req.path);
         }
-        const retriable = isRetriableStatus(resp.status, req.method);
+        const retriable = isRetriableStatus(resp.status, req.method, req.headers);
         if (retriable && attempt < maxAttempts - 1) {
             logger.warn('runtime.retriable-status', {
                 ...corr,
