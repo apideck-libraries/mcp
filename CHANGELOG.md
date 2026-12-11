@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0](https://github.com/apideck-libraries/mcp/compare/v0.33.1...v0.34.0) (2026-12-11)
+
+
+### Features
+
+* **spec:** regenerate tools.ts from spec ([#270](https://github.com/apideck-libraries/mcp/issues/270)) ([dcf85a3](https://github.com/apideck-libraries/mcp/commit/dcf85a3cdffc84d316dcd957f1abd6a0f3b9d912))
+
 ## [0.33.1](https://github.com/apideck-libraries/mcp/compare/v0.33.0...v0.33.1) (2026-12-10)
 
 

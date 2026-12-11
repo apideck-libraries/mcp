@@ -1,2 +1,2 @@
-export declare const PKG_VERSION = "0.33.1";
+export declare const PKG_VERSION = "0.34.0";
 //# sourceMappingURL=version.d.ts.map
