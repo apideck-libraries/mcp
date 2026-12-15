@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.0](https://github.com/apideck-libraries/mcp/compare/v0.34.0...v0.35.0) (2026-12-14)
+
+
+### Features
+
+* **spec:** regenerate tools from OpenAPI 49227277452 ([#272](https://github.com/apideck-libraries/mcp/issues/272)) ([ba5ebb7](https://github.com/apideck-libraries/mcp/commit/ba5ebb7d428933b8ee259102c05184b6f7bb299c))
+
 ## [0.34.0](https://github.com/apideck-libraries/mcp/compare/v0.33.1...v0.34.0) (2026-12-11)
 
 
