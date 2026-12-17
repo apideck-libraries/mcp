@@ -222,6 +222,24 @@ auth. A few limits:
   re-authorizing, the tool returns the plain error message instead of a
   re-auth link.
 - JWT auth works over HTTP only. The stdio CLI always uses an API key.
+- The server's `APIDECK_CONSUMER_ID` default does not apply to a session token.
+  The token names its consumer. Send `x-apideck-consumer-id` (or
+  `?consumer_id=`) only when you want the server to send that consumer too.
+
+A session token request has two safe defaults, because the caller is
+usually an end user's agent:
+
+- **Identity is locked.** The agent cannot switch consumer or connection per
+  call (see [Locking identity](#locking-identity)). To use a specific
+  connection, send `x-apideck-service-id` (or `?service_id=`) when you connect.
+  Append `?lock_identity=false` to turn this off.
+- **Delete tools are hidden.** The default scopes are `read,write`. Append
+  `?scopes=read,write,destructive` to allow deletes.
+
+These defaults come from the MCP URL, so whoever controls the URL can change
+them. Keep the URL on your backend. The security boundary is the Vault
+session token: it can reach only its own consumer and the grants of that
+session.
 
 ### Consumer scoping (optional)
 
@@ -242,15 +260,20 @@ Precedence: per-call `consumer_id` argument > `x-apideck-consumer-id` header >
 - **Consumer-scoped endpoints** called without a consumer return Apideck's
   "consumer required" error, so set `consumer_id` (or the env/header) for those.
 
-#### Locking identity (opt-in)
+#### Locking identity
 
 To pin identity to the boot header/query/env and stop agents from switching consumer
 or connection per call, start with `--lock-identity` (CLI) or append
-`?lock_identity=true` (hosted). Locked calls ignore per-call `consumer_id` /
-`service_id` arguments. Off by default. Vault consumer tools that take
-`consumer_id` as a path parameter (e.g. `vault-consumers-one`) only accept the
-locked consumer; any other value, or no locked consumer, is refused.
-`service_id` path parameters (e.g. `vault-connections-one`) are unaffected.
+`?lock_identity=true` (hosted). A locked call that passes a `consumer_id` /
+`service_id` argument different from the boot identity gets a tool error and
+makes no API call. The same applies to a workflow's `x-apideck-service-id`.
+An argument equal to the boot identity, or no argument, proceeds. Off by
+default for API keys, on by default for Vault session tokens (JWT). Vault
+consumer tools that take `consumer_id` as a path parameter (e.g.
+`vault-consumers-one`) only accept the locked consumer; any other value, or no
+locked consumer, is refused. Exception: a session token with no consumer header
+is not refused, because the token scopes these calls itself. `service_id` path
+parameters (e.g. `vault-connections-one`) are unaffected.
 
 ---
 
@@ -292,6 +315,11 @@ When a `service_id` is set, `list_tools` only lists tools the connector
 supports, and calls to an unsupported resource return
 `code: "unsupported_resource"`, which means the connector can't serve it, not
 that the result is empty.
+When no `service_id` is set but a consumer is, the server reads the consumer's
+callable connections from Vault (cached for 60 seconds). For each unified API
+with exactly one callable connection, it applies the same filter with that
+connector. A unified API with zero or several callable connections keeps all
+of its tools. If the lookup fails, nothing is filtered.
 Request schemas omit read-only response fields, while retaining writable linked
 IDs and required path IDs. To make a write safe to retry, pass `idempotency_key` (see [Idempotency keys](#idempotency-keys)).
 
@@ -361,6 +389,42 @@ endpoint use a comma-separated query param: `?scopes=read,write`. Invalid or
 empty values are rejected (CLI parse error / HTTP 400). Scopes apply in every
 mode, including `code`. When the scopes leave out `destructive`, `execute_tool`
 is also marked non-destructive (`destructiveHint: false`).
+
+#### Scopes per domain or resource
+
+You can narrow a scope to one domain or one resource:
+
+| Token | Allows |
+|---|---|
+| `read` | Every read tool |
+| `accounting:read` | Read tools in the accounting domain |
+| `accounting.invoices:read` | Read tools for accounting invoices only |
+
+Combine tokens with commas. A tool is visible when at least one token matches
+it. For example, this agent can read and create invoices and read CRM data,
+and nothing else:
+
+```
+?scopes=accounting.invoices:read,accounting.invoices:write,crm:read
+```
+
+On the CLI, repeat the flag: `--scope accounting.invoices:read --scope crm:read`.
+A resource token matches only tools with that resource. Workflow tools have no
+resource, so use a domain or bare token to include them. Tools outside the
+grants are not listed, and `execute_tool` returns "tool not found" for them.
+
+A workflow calls endpoint tools. A workflow is visible only when its own token
+matches and every endpoint tool that it calls is also granted. For example,
+`crm:read,workflows:write` shows no workflow, because `apideck-pay-bill` reads
+accounting bills and creates accounting bill payments. To include it, also
+grant `accounting.bills:read` and `accounting.bill-payments:write` (or
+`accounting:read,accounting:write`).
+
+Each domain and resource in a token must exist. An unknown one, such as
+`acounting.invoices:read` or `accounting.invoice:read`, gives HTTP 400 (a parse
+error on the CLI) that names the token. Some domains have no resources
+(`vault`, `proxy`, `webhook`, `connector`, `workflows`). For these, use a
+domain token such as `vault:read`.
 
 ---
 

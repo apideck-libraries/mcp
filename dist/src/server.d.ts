@@ -11,11 +11,17 @@
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Analytics } from './analytics.js';
+import { type ScopeGrant } from './scope-grants.js';
 import type { CallContext, MCPMode, MCPScope } from './types.js';
 export declare const createServer: (opts: {
     mode: MCPMode;
     allowedTools?: string[];
     scopes?: MCPScope[];
+    /**
+     * Scopes narrowed to a domain or resource (e.g. `accounting.invoices:read`).
+     * A tool must match at least one grant. Applies on top of `scopes`.
+     */
+    scopeGrants?: ScopeGrant[];
     smoke?: boolean;
     analytics?: Analytics;
     getContext?: () => CallContext;

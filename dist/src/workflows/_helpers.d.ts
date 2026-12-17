@@ -38,7 +38,10 @@ export type StepOutcome<T> = {
  */
 export declare const runStep: <T>(tools: ReadonlyArray<ToolDefinition>, name: string, args: Record<string, unknown>, extra: RequestHandlerExtra<ServerRequest, ServerNotification>, pick?: (body: unknown) => T) => Promise<StepOutcome<T>>;
 /**
- * Extract `x-apideck-service-id` from handler args.
+ * Extract the target service id from handler args.
+ *
+ * Reads `x-apideck-service-id` (the workflow's own key) and falls back to
+ * `service_id`, which `registerTool` adds to every tool schema.
  *
  * Returns `serviceId` (string or undefined) and `common` — a record that
  * can be spread into downstream step args to forward the service id.

@@ -27,6 +27,7 @@ export const createReceiveCustomerPayment = (tools) => ({
         "Requires an active `accounting` connection on the consumer. If the consumer has multiple accounting services, pass `x-apideck-service-id` (e.g. \"xero\", \"quickbooks\") to target one. Consumer auth is resolved server-side — don't pass API keys in arguments.",
     ].join('\n'),
     domain: 'workflows',
+    calls: ['accounting-invoices-one', 'accounting-payments-add'],
     scope: 'write',
     inputSchema,
     handler: async (args, extra) => {
@@ -39,12 +40,12 @@ export const createReceiveCustomerPayment = (tools) => ({
             ? args.transaction_date
             : new Date().toISOString().slice(0, 10);
         const { serviceId, common } = extractServiceContext(args);
-        const invoiceStep = await runStep(tools, 'accounting-invoices-get', { ...common, id: invoiceId }, extra, (body) => pickData(body));
+        const invoiceStep = await runStep(tools, 'accounting-invoices-one', { ...common, id: invoiceId }, extra, (body) => pickData(body));
         if (!invoiceStep.ok) {
             return workflowJsonResult({
                 invoice_id: invoiceId,
                 error: invoiceStep.unsupported ? invoiceStep.reason : invoiceStep.error,
-                failingStep: 'accounting-invoices-get',
+                failingStep: 'accounting-invoices-one',
                 upstream: invoiceStep.upstream,
             }, true);
         }
@@ -70,14 +71,14 @@ export const createReceiveCustomerPayment = (tools) => ({
             ...(paymentMethod ? { payment_method: paymentMethod } : {}),
             ...(reference ? { reference } : {}),
         };
-        const paymentStep = await runStep(tools, 'accounting-payments-create', { ...common, body: paymentBody }, extra, (body) => pickData(body));
+        const paymentStep = await runStep(tools, 'accounting-payments-add', { ...common, ...paymentBody }, extra, (body) => pickData(body));
         if (!paymentStep.ok) {
             return workflowJsonResult({
                 invoice_id: invoiceId,
                 amount,
                 currency,
                 error: paymentStep.unsupported ? paymentStep.reason : paymentStep.error,
-                failingStep: 'accounting-payments-create',
+                failingStep: 'accounting-payments-add',
                 upstream: paymentStep.upstream,
             }, true);
         }

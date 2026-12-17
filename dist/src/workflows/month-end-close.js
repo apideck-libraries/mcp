@@ -15,9 +15,21 @@
 import { z } from 'zod';
 import { extractServiceContext, runStep, workflowJsonResult, } from './_helpers.js';
 const STEPS = [
-    { toolName: 'accounting-aged-creditors-one', payloadKey: 'aged_creditors' },
-    { toolName: 'accounting-aged-debtors-one', payloadKey: 'aged_debtors' },
-    { toolName: 'accounting-balance-sheet-one', payloadKey: 'balance_sheet' },
+    {
+        toolName: 'accounting-aged-creditors-one',
+        payloadKey: 'aged_creditors',
+        argsFor: (reportAsOfDate) => ({ filter: { report_as_of_date: reportAsOfDate } }),
+    },
+    {
+        toolName: 'accounting-aged-debtors-one',
+        payloadKey: 'aged_debtors',
+        argsFor: (reportAsOfDate) => ({ filter: { report_as_of_date: reportAsOfDate } }),
+    },
+    {
+        toolName: 'accounting-balance-sheet-one',
+        payloadKey: 'balance_sheet',
+        argsFor: (reportAsOfDate) => ({ filter: { end_date: reportAsOfDate } }),
+    },
     { toolName: 'accounting-profit-and-loss-one', payloadKey: 'profit_and_loss' },
     {
         toolName: 'accounting-trial-balance-one',
@@ -46,14 +58,15 @@ export const createMonthEndCloseCheck = (tools) => ({
     title: 'Month-End Close Check',
     description: 'Run aged-creditors, aged-debtors, balance-sheet, profit-and-loss, trial-balance and fiscal-periods in parallel and return an aggregated month-end snapshot, including whether the period is still open for adjustments.',
     domain: 'workflows',
+    calls: STEPS.map((s) => s.toolName),
     scope: 'read',
     inputSchema,
     handler: async (args, extra) => {
         const reportAsOfDate = typeof args.report_as_of_date === 'string'
             ? args.report_as_of_date
             : new Date().toISOString().slice(0, 10);
-        const { serviceId } = extractServiceContext(args);
-        const outcomes = await Promise.all(STEPS.map((step) => runStep(tools, step.toolName, step.argsFor ? { ...args, ...step.argsFor(reportAsOfDate) } : args, extra)));
+        const { serviceId, common } = extractServiceContext(args);
+        const outcomes = await Promise.all(STEPS.map((step) => runStep(tools, step.toolName, step.argsFor ? { ...common, ...step.argsFor(reportAsOfDate) } : common, extra)));
         const payload = {
             report_as_of_date: reportAsOfDate,
         };

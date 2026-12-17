@@ -142,17 +142,22 @@ export const runStep = async (tools, name, args, extra, pick) => {
     return { ok: true, data };
 };
 /**
- * Extract `x-apideck-service-id` from handler args.
+ * Extract the target service id from handler args.
+ *
+ * Reads `x-apideck-service-id` (the workflow's own key) and falls back to
+ * `service_id`, which `registerTool` adds to every tool schema.
  *
  * Returns `serviceId` (string or undefined) and `common` — a record that
  * can be spread into downstream step args to forward the service id.
  */
 export const extractServiceContext = (args) => {
-    const raw = args['x-apideck-service-id'];
-    const serviceId = typeof raw === 'string' ? raw : undefined;
+    const pick = (v) => typeof v === 'string' && v !== '' ? v : undefined;
+    const serviceId = pick(args['x-apideck-service-id']) ?? pick(args['service_id']);
     return {
         serviceId,
-        common: serviceId ? { 'x-apideck-service-id': serviceId } : {},
+        // The generated tools read the per-call service override from `service_id`; every other
+        // leftover argument becomes the JSON body, so never pass the header name here.
+        common: serviceId ? { service_id: serviceId } : {},
     };
 };
 /** Return the `data` field of a parsed response body. */

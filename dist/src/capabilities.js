@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Apideck
+import { createHash } from 'node:crypto';
 // Lives here (not runtime.ts) so runtime -> capabilities stays one-way.
 export const DEFAULT_BASE_URL = 'https://unify.apideck.com';
 export const CAPABILITY_TTL_MS = 600_000;
@@ -127,5 +128,129 @@ export const isResourceSupported = (tool, caps) => {
     if (ids === undefined)
         return true;
     return ids.has(tool.resource.id);
+};
+export const CONNECTIONS_TTL_MS = 60_000;
+// ponytail: same FIFO cap as capabilityCache (callers control consumer_id).
+// Holds the running lookup too, so parallel callers share one request.
+const connectionsCache = new Map();
+export const clearConnectionsCache = () => {
+    connectionsCache.clear();
+};
+/** Unified API id -> service ids of the consumer's enabled, callable connections. */
+const parseCallableConnections = (payload) => {
+    if (!isRecord(payload) || !Array.isArray(payload.data))
+        return null;
+    const result = new Map();
+    for (const conn of payload.data) {
+        if (!isRecord(conn) ||
+            typeof conn.unified_api !== 'string' ||
+            typeof conn.service_id !== 'string' ||
+            conn.state !== 'callable' ||
+            conn.enabled === false) {
+            continue;
+        }
+        const ids = result.get(conn.unified_api) ?? [];
+        if (!ids.includes(conn.service_id))
+            ids.push(conn.service_id);
+        result.set(conn.unified_api, ids);
+    }
+    return result;
+};
+const fetchCallableConnections = async (context, apiKey, consumerId) => {
+    try {
+        const baseUrl = process.env.APIDECK_BASE_URL ?? DEFAULT_BASE_URL;
+        const resp = await fetch(`${baseUrl}/vault/connections`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+                'x-apideck-app-id': context.appId,
+                'x-apideck-consumer-id': consumerId,
+                Accept: 'application/json',
+                ...(context.authType === 'JWT' ? { 'x-apideck-auth-type': 'JWT' } : {}),
+            },
+            // Shared by every caller with this key, so no single caller's signal
+            // may cancel it; only the timeout bounds it.
+            signal: AbortSignal.timeout(CAPABILITY_LOOKUP_TIMEOUT_MS),
+        });
+        if (resp.status !== 200)
+            return null;
+        return parseCallableConnections(await resp.json());
+    }
+    catch {
+        return null;
+    }
+};
+const lookupConsumerCapabilities = async (context, apiKey, consumerId, now) => {
+    const connections = await fetchCallableConnections(context, apiKey, consumerId);
+    if (connections === null)
+        return null;
+    const result = new Map();
+    await Promise.all([...connections].map(async ([api, serviceIds]) => {
+        if (serviceIds.length !== 1)
+            return;
+        const caps = await fetchSupportedResources({
+            context,
+            serviceId: serviceIds[0],
+            now,
+        });
+        const ids = caps?.get(api);
+        if (ids !== undefined)
+            result.set(api, ids);
+    }));
+    return result.size > 0 ? result : null;
+};
+/**
+ * Detect the connector without a service_id: read the consumer's callable
+ * connections from Vault, and for each unified API with exactly one callable
+ * connection, take that connector's supported resources for that API.
+ * Unified APIs with zero or several connections are left out of the map, so
+ * isResourceSupported keeps their tools (fail-open). Returns null when the
+ * lookup fails or nothing could be detected.
+ *
+ * The result is cached per app, consumer and credential: the key holds a
+ * SHA-256 of the API key or token (never the secret), so a caller with other
+ * credentials cannot read a result fetched with valid ones. A running lookup
+ * is in the cache too, so parallel callers share it.
+ */
+export const fetchConsumerCapabilities = async ({ context, consumerId, now = Date.now, }) => {
+    let apiKey;
+    try {
+        ({ apiKey } = await context.apiKey());
+    }
+    catch {
+        return null;
+    }
+    const credentialHash = createHash('sha256').update(apiKey).digest('hex');
+    const key = `${context.appId}:${consumerId}:${context.authType ?? 'key'}:${credentialHash}`;
+    const cached = connectionsCache.get(key);
+    if (cached !== undefined && cached.expiresAt > now())
+        return cached.promise;
+    // The lookup outlives the call that starts it (it warms the cache), so it
+    // does not take that call's signal.
+    const { signal: _callSignal, ...sharedContext } = context;
+    const entry = {
+        expiresAt: Number.POSITIVE_INFINITY,
+        promise: Promise.resolve(null),
+    };
+    entry.promise = lookupConsumerCapabilities(sharedContext, apiKey, consumerId, now).then((value) => {
+        if (connectionsCache.get(key) === entry) {
+            entry.expiresAt =
+                now() + (value === null ? CAPABILITY_FAILURE_TTL_MS : CONNECTIONS_TTL_MS);
+        }
+        return value;
+    }, () => {
+        // A rejected lookup is not cached: the next call tries again.
+        if (connectionsCache.get(key) === entry)
+            connectionsCache.delete(key);
+        return null;
+    });
+    connectionsCache.delete(key);
+    if (connectionsCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
+        const oldest = connectionsCache.keys().next().value;
+        if (oldest !== undefined)
+            connectionsCache.delete(oldest);
+    }
+    connectionsCache.set(key, entry);
+    return entry.promise;
 };
 //# sourceMappingURL=capabilities.js.map

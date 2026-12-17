@@ -8,7 +8,7 @@ const inputSchema = z.object({
     department_id: z.string().optional().describe('Department to assign the new employee to (returned by `hris-departments-list`). Some connectors require this; others derive it from the job.'),
     title: z.string().optional().describe("Job title. Defaults to the applicant's `headline` or `title` field if present."),
     manager_id: z.string().optional().describe("Reporting manager's HRIS employee id."),
-    employment_status: z.enum(['active', 'inactive', 'pending', 'leave', 'terminated']).optional().describe('HRIS employment status. Defaults to `active` for fresh hires.'),
+    employment_status: z.enum(['active', 'inactive', 'terminated', 'other']).optional().describe('HRIS employment status. Defaults to `active` for fresh hires.'),
     hired_stage_id: z.string().optional().describe("If set, the workflow updates the ATS applicant's `stage_id` to this after the employee is created (closes the loop in the ATS)."),
     'x-apideck-ats-service-id': z.string().optional().describe('Target ATS service when the consumer has multiple ATS connections (e.g. "greenhouse", "lever").'),
     'x-apideck-hris-service-id': z.string().optional().describe('Target HRIS service when the consumer has multiple HRIS connections (e.g. "bamboohr", "workday").'),
@@ -23,11 +23,12 @@ export const createOnboardEmployee = (tools) => ({
         '',
         '**Mutating, not idempotent.** Each call creates a new employee record. Calling twice with the same applicant produces two HRIS employees. Confirm the user intended to onboard before invoking.',
         '',
-        'Use when the user has decided to hire a known applicant. For employee creation from scratch (no ATS lineage) call `hris-employees-create` directly.',
+        'Use when the user has decided to hire a known applicant. For employee creation from scratch (no ATS lineage) call `hris-employees-add` directly.',
         '',
         "Crosses two unified APIs: requires active `ats` AND `hris` connections on the consumer. Pass `x-apideck-ats-service-id` and/or `x-apideck-hris-service-id` if multiple services are connected. Consumer auth is resolved server-side — don't pass API keys in arguments.",
     ].join('\n'),
     domain: 'workflows',
+    calls: ['ats-applicants-one', 'hris-employees-add', 'ats-applicants-update'],
     scope: 'write',
     inputSchema,
     handler: async (args, extra) => {
@@ -39,18 +40,30 @@ export const createOnboardEmployee = (tools) => ({
         const atsServiceId = typeof rawAts === 'string' ? rawAts : undefined;
         const rawHris = args['x-apideck-hris-service-id'];
         const hrisServiceId = typeof rawHris === 'string' ? rawHris : undefined;
+        // `registerTool` adds a generic `service_id` to every schema. One id cannot
+        // name both an ATS and an HRIS connection, so refuse it unless both
+        // specific keys are set (then they win and `service_id` is unused).
+        if (typeof args['service_id'] === 'string' &&
+            args['service_id'] !== '' &&
+            (atsServiceId === undefined || hrisServiceId === undefined)) {
+            return workflowJsonResult({
+                applicant_id: applicantId,
+                error: 'service_id is ambiguous for this cross-API workflow. Pass x-apideck-ats-service-id and/or x-apideck-hris-service-id instead.',
+                failingStep: 'validate-input',
+            }, true);
+        }
         const atsCommon = atsServiceId
-            ? { 'x-apideck-service-id': atsServiceId }
+            ? { service_id: atsServiceId }
             : {};
         const hrisCommon = hrisServiceId
-            ? { 'x-apideck-service-id': hrisServiceId }
+            ? { service_id: hrisServiceId }
             : {};
-        const applicantStep = await runStep(tools, 'ats-applicants-get', { ...atsCommon, id: applicantId }, extra, (body) => pickData(body));
+        const applicantStep = await runStep(tools, 'ats-applicants-one', { ...atsCommon, id: applicantId }, extra, (body) => pickData(body));
         if (!applicantStep.ok) {
             return workflowJsonResult({
                 applicant_id: applicantId,
                 error: applicantStep.unsupported ? applicantStep.reason : applicantStep.error,
-                failingStep: 'ats-applicants-get',
+                failingStep: 'ats-applicants-one',
                 upstream: applicantStep.upstream,
             }, true);
         }
@@ -77,7 +90,7 @@ export const createOnboardEmployee = (tools) => ({
             last_name: lastName,
             employment_start_date: startDate,
             employment_status: employmentStatus,
-            ...(title ? { title, jobtitle: title } : {}),
+            ...(title ? { title } : {}),
             ...(applicant['middle_name'] ? { middle_name: applicant['middle_name'] } : {}),
             ...(applicant['emails'] ? { emails: applicant['emails'] } : {}),
             ...(applicant['phone_numbers'] ? { phone_numbers: applicant['phone_numbers'] } : {}),
@@ -92,17 +105,15 @@ export const createOnboardEmployee = (tools) => ({
             ...(applicant['social_security_number']
                 ? { social_security_number: applicant['social_security_number'] }
                 : {}),
-            ...(departmentId
-                ? { department_id: departmentId, department: { id: departmentId } }
-                : {}),
+            ...(departmentId ? { department_id: departmentId } : {}),
             ...(managerId ? { manager: { id: managerId } } : {}),
         };
-        const employeeStep = await runStep(tools, 'hris-employees-create', { ...hrisCommon, body: employeeBody }, extra, (body) => pickData(body));
+        const employeeStep = await runStep(tools, 'hris-employees-add', { ...hrisCommon, ...employeeBody }, extra, (body) => pickData(body));
         if (!employeeStep.ok) {
             return workflowJsonResult({
                 applicant_id: applicantId,
                 error: employeeStep.unsupported ? employeeStep.reason : employeeStep.error,
-                failingStep: 'hris-employees-create',
+                failingStep: 'hris-employees-add',
                 upstream: employeeStep.upstream,
             }, true);
         }
@@ -110,7 +121,7 @@ export const createOnboardEmployee = (tools) => ({
         const employeeId = employee['id'] ?? null;
         let stageWarning;
         if (hiredStageId) {
-            const stageStep = await runStep(tools, 'ats-applicants-update', { ...atsCommon, id: applicantId, body: { stage_id: hiredStageId } }, extra, (body) => pickData(body));
+            const stageStep = await runStep(tools, 'ats-applicants-update', { ...atsCommon, id: applicantId, stage_id: hiredStageId }, extra, (body) => pickData(body));
             if (!stageStep.ok) {
                 stageWarning = `Employee created but ATS stage update failed: ${stageStep.unsupported ? stageStep.reason : stageStep.error}. Move the applicant to the Hired stage manually.`;
             }

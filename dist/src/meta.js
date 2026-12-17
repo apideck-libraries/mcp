@@ -107,6 +107,26 @@ const jsonText = (payload) => ({
     content: [{ type: 'text', text: JSON.stringify(payload) }],
 });
 /**
+ * Longest time a call waits for connector detection. After it, the call goes
+ * on as if nothing was detected (fail-open, as before detection existed). The
+ * lookup itself keeps running and fills the cache for the next call.
+ */
+export const CONSUMER_DETECTION_BUDGET_MS = 1_500;
+const detectWithinBudget = async (resolve, consumerId, budgetMs) => {
+    let timer;
+    const timeout = new Promise((done) => {
+        // Not unref'd: the finally block always clears it, and an unref'd timer
+        // lets Node 20 end the event loop while the race is still pending.
+        timer = setTimeout(() => done(null), budgetMs);
+    });
+    try {
+        return await Promise.race([resolve(consumerId).catch(() => null), timeout]);
+    }
+    finally {
+        clearTimeout(timer);
+    }
+};
+/**
  * Factory for the `list_tools` meta-tool handler.
  *
  * No filter args → `buildDomainIndex` (count-by-domain). Any of `domain`,
@@ -118,16 +138,26 @@ const jsonText = (payload) => ({
  * probe in `src/meta.test.ts` against the real `tools` array.
  */
 export const createListToolsHandler = (allTools, opts = {}) => {
-    const { resolveCapabilities } = opts;
+    const { resolveCapabilities, resolveConsumerCapabilities, detectionBudgetMs = CONSUMER_DETECTION_BUDGET_MS, } = opts;
     return async (args) => {
         // Scope to the connection's supported resources when a session service_id
-        // is known; any lookup failure resolves to null and leaves the list as is.
-        const sessionServiceId = contextStorage.getStore()?.serviceId;
+        // is known. Without one, detect the connectors from the session
+        // consumer's callable connections. Any lookup failure resolves to null
+        // and leaves the list as is.
+        const store = contextStorage.getStore();
+        const sessionServiceId = store?.serviceId;
+        const sessionConsumerId = store?.consumerId;
         let tools = allTools;
         if (resolveCapabilities !== undefined &&
             typeof sessionServiceId === 'string' &&
             sessionServiceId !== '') {
             const caps = await resolveCapabilities(sessionServiceId);
+            tools = allTools.filter((t) => isResourceSupported(t, caps));
+        }
+        else if (resolveConsumerCapabilities !== undefined &&
+            typeof sessionConsumerId === 'string' &&
+            sessionConsumerId !== '') {
+            const caps = await detectWithinBudget(resolveConsumerCapabilities, sessionConsumerId, detectionBudgetMs);
             tools = allTools.filter((t) => isResourceSupported(t, caps));
         }
         const { domain, search_terms, scope } = args;
@@ -190,7 +220,7 @@ export const createDescribeToolInputHandler = (tools) => {
  * `execute_tool` registration runs without analytics to avoid double-emit.
  */
 export const createExecuteToolHandler = (tools, opts = {}) => {
-    const { analytics, mode = 'dynamic', resolveCapabilities } = opts;
+    const { analytics, mode = 'dynamic', resolveCapabilities, resolveConsumerCapabilities, detectionBudgetMs = CONSUMER_DETECTION_BUDGET_MS, } = opts;
     return async (args, extra) => {
         const { name, input } = args;
         const target = typeof name === 'string' ? name : '';
@@ -275,26 +305,57 @@ export const createExecuteToolHandler = (tools, opts = {}) => {
                 next_action: 'describe_tool_input',
             });
         }
+        // A locked session refuses a differing per-call identity in dispatch
+        // (dispatchHandler). Skip the capability lookup for such a call, so the
+        // refusal makes no Vault or connector request.
+        const lockedStore = contextStorage.getStore();
+        const lockedInput = resolvedInput;
+        const refusedOverride = lockedStore?.lockIdentity === true &&
+            [
+                [lockedInput.service_id, lockedStore.serviceId],
+                [lockedInput.consumer_id, lockedStore.consumerId],
+            ].some(([value, locked]) => typeof value === 'string' && value !== '' && value !== locked);
         // Refuse a call the connection's connector cannot serve, before any
         // downstream request. Effective service id mirrors dispatchHandler.
-        if (tool.resource !== undefined && resolveCapabilities !== undefined) {
-            const store = contextStorage.getStore();
-            const callArg = resolvedInput.service_id;
-            const serviceId = store?.lockIdentity !== true && typeof callArg === 'string' && callArg !== ''
-                ? callArg
+        if (tool.resource !== undefined && !refusedOverride) {
+            const store = lockedStore;
+            const callInput = lockedInput;
+            const unlocked = store?.lockIdentity !== true;
+            const serviceArg = callInput.service_id;
+            const serviceId = unlocked && typeof serviceArg === 'string' && serviceArg !== ''
+                ? serviceArg
                 : store?.serviceId;
+            const consumerArg = callInput.consumer_id;
+            const consumerId = unlocked && typeof consumerArg === 'string' && consumerArg !== ''
+                ? consumerArg
+                : store?.consumerId;
+            let caps = null;
+            let detectedServiceId;
             if (typeof serviceId === 'string' && serviceId !== '') {
-                const caps = await resolveCapabilities(serviceId);
-                if (!isResourceSupported(tool, caps)) {
-                    return reject({
-                        code: 'unsupported_resource',
-                        service_id: serviceId,
-                        unified_api: tool.resource.api,
-                        resource: tool.resource.id,
-                        message: `The connector for service_id "${serviceId}" does not support ${tool.resource.api} resource "${tool.resource.id}". This is not an empty result; no API call was made.`,
-                        next_action: 'list_tools',
-                    });
+                if (resolveCapabilities !== undefined) {
+                    caps = await resolveCapabilities(serviceId);
+                    detectedServiceId = serviceId;
                 }
+            }
+            else if (resolveConsumerCapabilities !== undefined &&
+                typeof consumerId === 'string' &&
+                consumerId !== '') {
+                caps = await detectWithinBudget(resolveConsumerCapabilities, consumerId, detectionBudgetMs);
+            }
+            if (!isResourceSupported(tool, caps)) {
+                const connectorText = detectedServiceId !== undefined
+                    ? `The connector for service_id "${detectedServiceId}"`
+                    : `The consumer's ${tool.resource.api} connector`;
+                return reject({
+                    code: 'unsupported_resource',
+                    ...(detectedServiceId !== undefined
+                        ? { service_id: detectedServiceId }
+                        : {}),
+                    unified_api: tool.resource.api,
+                    resource: tool.resource.id,
+                    message: `${connectorText} does not support ${tool.resource.api} resource "${tool.resource.id}". This is not an empty result; no API call was made.`,
+                    next_action: 'list_tools',
+                });
             }
         }
         const dispatchTool = analytics
@@ -349,10 +410,14 @@ export const createExecuteToolHandler = (tools, opts = {}) => {
 const LIST_SCOPES_LITERAL = ['read', 'write', 'destructive'];
 /**
  * Factory for `list_scopes` — returns the legacy parity literal
- * `['read','write','destructive']`. Order is contractually fixed; do NOT
- * reuse {@link SCOPES} from `types.ts`.
+ * `['read','write','destructive']`, narrowed to `allowed` when the session
+ * restricts scopes (e.g. `?scopes=` or the Vault session token default).
+ * Order is contractually fixed; do NOT reuse {@link SCOPES} from `types.ts`.
  */
-export const createListScopesHandler = () => {
-    return () => jsonText(LIST_SCOPES_LITERAL);
+export const createListScopesHandler = (allowed) => {
+    const scopes = allowed === undefined
+        ? LIST_SCOPES_LITERAL
+        : LIST_SCOPES_LITERAL.filter((s) => allowed.includes(s));
+    return () => jsonText(scopes);
 };
 //# sourceMappingURL=meta.js.map

@@ -122,15 +122,32 @@ const dispatchHandler = (method, pathTemplate, opts = {}) => async (args) => {
     }
     const canHaveBody = method !== 'GET' && method !== 'HEAD';
     const baseContext = buildContext();
-    // A locked session may only address its own consumer through a
-    // {consumer_id} path param (vault consumer tools); refuse anything else.
-    if (baseContext.lockIdentity && consumerIdInPath && args.consumer_id !== baseContext.consumerId) {
-        throw new Error(`consumer_id does not match the locked identity for ${method} ${pathTemplate}`);
+    if (baseContext.lockIdentity) {
+        // A locked session may only address its own consumer through a
+        // {consumer_id} path param (vault consumer tools); refuse anything else.
+        // A Vault session token (JWT) with no boot consumer is scoped by the
+        // token itself, and Apideck enforces that scope, so skip the check.
+        const tokenScoped = baseContext.authType === 'JWT' && (baseContext.consumerId === undefined || baseContext.consumerId === '');
+        if (consumerIdInPath && !tokenScoped && args.consumer_id !== baseContext.consumerId) {
+            throw new Error(`consumer_id does not match the locked identity for ${method} ${pathTemplate}`);
+        }
+        // Refuse a per-call identity override that differs from the boot
+        // identity instead of dropping it, so the agent never believes it
+        // addressed a connection or consumer that the call did not use.
+        for (const [key, value, locked] of [
+            ['service_id', serviceIdArg, baseContext.serviceId],
+            ['consumer_id', consumerIdArg, baseContext.consumerId],
+        ]) {
+            if (typeof value === 'string' && value !== '' && value !== locked) {
+                throw new Error(`${key} "${value}" does not match this session's locked identity (${locked !== undefined && locked !== '' ? `"${locked}"` : 'none set'}). ` +
+                    `Identity is locked for this session; omit ${key} or reconnect with the wanted identity. No API call was made.`);
+            }
+        }
     }
     // Per-call service_id / consumer_id args override context defaults so a
     // tool can target a specific connection or consumer without reconnecting,
     // unless the boot context opts in to lockIdentity, which pins identity to
-    // the boot header/env and ignores these per-call overrides entirely.
+    // the boot header/env (a differing override was refused above).
     const context = { ...baseContext };
     if (!baseContext.lockIdentity && typeof serviceIdArg === 'string' && serviceIdArg !== '') {
         context.serviceId = serviceIdArg;

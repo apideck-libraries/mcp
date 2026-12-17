@@ -33,6 +33,12 @@ export interface ToolDefinition {
         api: string;
         id: string;
     };
+    /**
+     * Names of the endpoint tools this tool calls internally (workflows only).
+     * Under domain or resource scope grants, the tool is granted only when each
+     * of these tools is granted too (see `isToolGranted`).
+     */
+    calls?: ReadonlyArray<string>;
     inputSchema: ZodObject<ZodRawShape>;
     /**
      * Optional per-tool annotation overrides merged over the scope defaults
@@ -72,9 +78,11 @@ export interface CallContext {
      */
     authType?: 'JWT';
     /**
-     * Opt-in: when true, per-call `consumer_id`/`service_id` tool arguments are
-     * ignored and identity comes only from the boot header/env. Absent/false
-     * keeps the default precedence (per-call argument overrides boot identity).
+     * When true, identity comes only from the boot header/query/env: a per-call
+     * `consumer_id`/`service_id` tool argument that differs from it is refused
+     * with a tool error (no API call). On by default for Vault session tokens
+     * over HTTP. Absent/false keeps the default precedence (per-call argument
+     * overrides boot identity).
      */
     lockIdentity?: boolean;
     signal?: AbortSignal;

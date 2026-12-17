@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.0.0](https://github.com/apideck-libraries/mcp/compare/v0.35.0...v1.0.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* lock identity and hide delete tools by default for Vault session tokens ([#268](https://github.com/apideck-libraries/mcp/issues/268))
+
+### Features
+
+* detect the connector from the consumer's connections when no service_id is set ([#267](https://github.com/apideck-libraries/mcp/issues/267)) ([c3c1e10](https://github.com/apideck-libraries/mcp/commit/c3c1e108f29cd81dbfddfd8e281975a8e3c891bb))
+* lock identity and hide delete tools by default for Vault session tokens ([#268](https://github.com/apideck-libraries/mcp/issues/268)) ([9aa5c32](https://github.com/apideck-libraries/mcp/commit/9aa5c32a91cf240cda513594bec1ceef8fe6ccc9))
+* scopes per domain and resource (e.g. accounting.invoices:read) ([#269](https://github.com/apideck-libraries/mcp/issues/269)) ([16453f0](https://github.com/apideck-libraries/mcp/commit/16453f0eee4a074f4cc744f190d0f705fc1bfa53))
+
+
+### Bug Fixes
+
+* **workflows:** call the tools that exist, with flat bodies and the service id ([#274](https://github.com/apideck-libraries/mcp/issues/274)) ([8e25fba](https://github.com/apideck-libraries/mcp/commit/8e25fba632cb8b9b7ff24147326135f3cc3f37ba))
+* **workflows:** honour service_id and send a valid HRIS employee body ([#276](https://github.com/apideck-libraries/mcp/issues/276)) ([320079d](https://github.com/apideck-libraries/mcp/commit/320079db7ab699521dba4f0e22bbc42f168c7d29))
+
 ## [0.35.0](https://github.com/apideck-libraries/mcp/compare/v0.34.0...v0.35.0) (2026-12-14)
 
 

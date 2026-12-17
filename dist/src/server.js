@@ -13,19 +13,26 @@
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { fetchSupportedResources } from './capabilities.js';
+import { fetchConsumerCapabilities, fetchSupportedResources, } from './capabilities.js';
 import { createDescribeToolInputHandler, createExecuteToolHandler, createListScopesHandler, createListToolsHandler, } from './meta.js';
 import { wrapHandlerWithAnalytics } from './analytics.js';
 import { createRunTool } from './code-tools/run.js';
 import { createApideckSearch } from './code-tools/search.js';
 import { applyMtqsNormalization } from './mtqs.js';
 import { registerTool } from './registrar.js';
+import { isToolGranted } from './scope-grants.js';
 import { createSmokeTool } from './smoke-tool.js';
 import { contextStorage, tools as allTools } from './tools.js';
 import { PKG_VERSION } from './version.js';
 import { workflows } from './workflows/index.js';
 const SCOPE_ENUM = z.enum(['read', 'write', 'destructive']);
+// Resolves the endpoint tools a workflow calls, so a scope grant gates the
+// workflow on its inner tools too (see isToolGranted).
+const toolsByName = new Map(allTools.map((t) => [t.name, t]));
+const resolveTool = (name) => toolsByName.get(name);
 const filterByOpts = (items, opts) => items.filter((t) => (opts.scopes === undefined || opts.scopes.includes(t.scope)) &&
+    (opts.scopeGrants === undefined ||
+        isToolGranted(t, opts.scopeGrants, resolveTool)) &&
     (opts.allowedTools === undefined ||
         opts.allowedTools.includes(t.name)));
 export const createServer = (opts) => {
@@ -78,6 +85,7 @@ export const createServer = (opts) => {
         // tool array before either code-tool is constructed.
         const visibleForCode = filterByOpts(allTools, {
             ...(opts.scopes !== undefined ? { scopes: opts.scopes } : {}),
+            ...(opts.scopeGrants !== undefined ? { scopeGrants: opts.scopeGrants } : {}),
         });
         registerTool(server, compose(createApideckSearch(visibleForCode)), {});
         // apideck_run dispatches arbitrary endpoint tools via the apideck.*
@@ -102,7 +110,13 @@ export const createServer = (opts) => {
                 ? fetchSupportedResources({ context: ctx, serviceId })
                 : Promise.resolve(null);
         };
-        registerMetaTool('list_tools', 'Discover Apideck tools. Call with no args for domain index; filter with domain/search_terms/scope. Scoped to the connection\'s supported resources when service_id is set.', {
+        const resolveConsumerCapabilities = (consumerId) => {
+            const ctx = contextStorage.getStore();
+            return ctx
+                ? fetchConsumerCapabilities({ context: ctx, consumerId })
+                : Promise.resolve(null);
+        };
+        registerMetaTool('list_tools', 'Discover Apideck tools. Call with no args for domain index; filter with domain/search_terms/scope. Scoped to the connector\'s supported resources: from service_id when set, otherwise detected from the consumer\'s connections.', {
             domain: z
                 .string()
                 .optional()
@@ -112,7 +126,10 @@ export const createServer = (opts) => {
                 .optional()
                 .describe('Case-insensitive substring terms ANDed across a tool name/description (e.g. ["invoice","create"]). Omit to list everything in the domain.'),
             scope: SCOPE_ENUM.optional().describe('Filter by mutation scope: "read" (no writes), "write" (creates/updates), or "destructive" (deletes/overwrites). Omit to include all scopes.'),
-        }, createListToolsHandler(allVisible, { resolveCapabilities }), READ_META_ANNOTATIONS);
+        }, createListToolsHandler(allVisible, {
+            resolveCapabilities,
+            resolveConsumerCapabilities,
+        }), READ_META_ANNOTATIONS);
         registerMetaTool('describe_tool_input', 'Return the JSON-Schema input contract for a tool by name.', {
             name: z
                 .string()
@@ -130,6 +147,7 @@ export const createServer = (opts) => {
             ...(opts.analytics ? { analytics: opts.analytics } : {}),
             mode: opts.mode,
             resolveCapabilities,
+            resolveConsumerCapabilities,
         }), 
         // execute_tool dispatches an arbitrary downstream Apideck call: open-world,
         // and neither idempotent nor guaranteed-additive at this layer. It can
@@ -141,7 +159,7 @@ export const createServer = (opts) => {
             idempotentHint: false,
             openWorldHint: true,
         }, composeNoAnalytics);
-        registerMetaTool('list_scopes', 'Return the list of allowed MCP scopes.', {}, createListScopesHandler(), READ_META_ANNOTATIONS);
+        registerMetaTool('list_scopes', 'Return the list of allowed MCP scopes.', {}, createListScopesHandler(opts.scopes), READ_META_ANNOTATIONS);
     }
     const smokeEnabled = opts.smoke ?? process.env.APIDECK_MCP_SMOKE === '1';
     if (smokeEnabled) {
@@ -150,6 +168,7 @@ export const createServer = (opts) => {
                 ? { allowedTools: opts.allowedTools }
                 : {}),
             ...(opts.scopes !== undefined ? { scopes: opts.scopes } : {}),
+            ...(opts.scopeGrants !== undefined ? { scopeGrants: opts.scopeGrants } : {}),
         });
     }
     if (opts.mode === 'static') {
@@ -160,6 +179,9 @@ export const createServer = (opts) => {
                     ? { allowedTools: opts.allowedTools }
                     : {}),
                 ...(opts.scopes !== undefined ? { scopes: opts.scopes } : {}),
+                ...(opts.scopeGrants !== undefined
+                    ? { scopeGrants: opts.scopeGrants, resolveTool }
+                    : {}),
             });
         }
     }

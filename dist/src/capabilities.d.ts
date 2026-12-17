@@ -31,4 +31,25 @@ export interface FetchSupportedResourcesOptions {
 export declare const fetchSupportedResources: ({ context, serviceId, now, }: FetchSupportedResourcesOptions) => Promise<SupportedResources | null>;
 /** Fail-open: unknown mapping, null caps, or undeclared API all keep the tool. */
 export declare const isResourceSupported: (tool: Pick<ToolDefinition, "resource">, caps: SupportedResources | null) => boolean;
+export declare const CONNECTIONS_TTL_MS = 60000;
+export declare const clearConnectionsCache: () => void;
+export interface FetchConsumerCapabilitiesOptions {
+    context: CallContext;
+    consumerId: string;
+    now?: () => number;
+}
+/**
+ * Detect the connector without a service_id: read the consumer's callable
+ * connections from Vault, and for each unified API with exactly one callable
+ * connection, take that connector's supported resources for that API.
+ * Unified APIs with zero or several connections are left out of the map, so
+ * isResourceSupported keeps their tools (fail-open). Returns null when the
+ * lookup fails or nothing could be detected.
+ *
+ * The result is cached per app, consumer and credential: the key holds a
+ * SHA-256 of the API key or token (never the secret), so a caller with other
+ * credentials cannot read a result fetched with valid ones. A running lookup
+ * is in the cache too, so parallel callers share it.
+ */
+export declare const fetchConsumerCapabilities: ({ context, consumerId, now, }: FetchConsumerCapabilitiesOptions) => Promise<SupportedResources | null>;
 //# sourceMappingURL=capabilities.d.ts.map

@@ -28,9 +28,10 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { buildApplication, buildChoiceParser, buildCommand, buildRouteMap, numberParser, run, } from '@stricli/core';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import handler from '../api/mcp.js';
+import handler, { SCOPE_CATALOG } from '../api/mcp.js';
 import { createAnalytics } from '../src/analytics.js';
 import { createConsoleLogger } from '../src/logger.js';
+import { isPlainScopes, parseScopeGrants, } from '../src/scope-grants.js';
 import { createServer } from '../src/server.js';
 import { SCOPES } from '../src/types.js';
 const APIDECK_REACHABILITY_URL = 'https://unify.apideck.com/vault/consumers';
@@ -41,7 +42,13 @@ const modeParser = buildChoiceParser(['static', 'dynamic', 'code']);
 // is a no-op — it exists so Stricli does not reject the unknown argument and
 // abort before the transport connects.
 const transportParser = buildChoiceParser(['stdio']);
-const scopeParser = buildChoiceParser(SCOPES);
+const scopeParser = (input) => {
+    const parsed = parseScopeGrants([input.trim()], SCOPE_CATALOG);
+    if ('invalid' in parsed) {
+        throw new Error(`invalid scope "${input}"; expected ${SCOPES.join(' | ')}, optionally narrowed as <domain>:<scope> or <domain>.<resource>:<scope> with an existing domain and resource`);
+    }
+    return parsed.grants[0];
+};
 const startCommand = buildCommand({
     func: async (flags) => {
         const posthogApiKey = process.env.POSTHOG_API_KEY;
@@ -63,7 +70,11 @@ const startCommand = buildCommand({
         const server = createServer({
             mode: flags.mode,
             analytics,
-            ...(flags.scope !== undefined ? { scopes: flags.scope } : {}),
+            ...(flags.scope !== undefined
+                ? isPlainScopes(flags.scope)
+                    ? { scopes: flags.scope.map((g) => g.scope) }
+                    : { scopeGrants: flags.scope }
+                : {}),
             getContext: () => {
                 const serviceId = process.env.APIDECK_SERVICE_ID;
                 // Consumer is optional: the server boots unscoped and a per-call
@@ -110,7 +121,7 @@ const startCommand = buildCommand({
             scope: {
                 kind: 'parsed',
                 parse: scopeParser,
-                brief: 'Filter tools by scope (read | write | destructive); may be repeated: --scope read --scope write',
+                brief: 'Filter tools by scope (read | write | destructive), optionally narrowed to a domain or resource (accounting:read, accounting.invoices:write); may be repeated',
                 variadic: true,
                 optional: true,
             },

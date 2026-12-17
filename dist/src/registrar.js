@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Apideck
 import { z } from 'zod';
 import { scopeAnnotations } from './mtqs.js';
+import { isToolGranted, } from './scope-grants.js';
 const SERVICE_ID_SHAPE = {
     service_id: z
         .string()
@@ -13,6 +14,10 @@ export const registerTool = (server, tool, opts) => {
         return 0;
     }
     if (opts.scopes && !opts.scopes.includes(tool.scope)) {
+        return 0;
+    }
+    if (opts.scopeGrants &&
+        !isToolGranted(tool, opts.scopeGrants, opts.resolveTool)) {
         return 0;
     }
     // Full scope-derived posture, with optional per-tool overrides (e.g. a

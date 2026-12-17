@@ -18,7 +18,7 @@ export const createPayBill = (tools) => ({
     description: [
         'Pay a vendor bill in one shot.',
         '',
-        'Looks up the bill, then creates a bill-payment allocated against it so the connected accounting service marks the bill (partially) paid. Replaces the usual `bills-get` → manually-construct-allocation → `bill-payments-create` dance.',
+        'Looks up the bill, then creates a bill-payment allocated against it so the connected accounting service marks the bill (partially) paid. Replaces the usual `bills-one` → manually-construct-allocation → `bill-payments-add` dance.',
         '',
         '**Mutating, not idempotent.** Each call creates a new payment record on the connector. Calling twice with the same arguments produces two payments. Confirm the user intended to pay before invoking.',
         '',
@@ -27,6 +27,7 @@ export const createPayBill = (tools) => ({
         "Requires an active `accounting` connection on the consumer. If the consumer has multiple accounting services, pass `x-apideck-service-id` (e.g. \"xero\", \"quickbooks\") to target one. Consumer auth is resolved server-side — don't pass API keys in arguments.",
     ].join('\n'),
     domain: 'workflows',
+    calls: ['accounting-bills-one', 'accounting-bill-payments-add'],
     scope: 'write',
     inputSchema,
     handler: async (args, extra) => {
@@ -39,12 +40,12 @@ export const createPayBill = (tools) => ({
             ? args.transaction_date
             : new Date().toISOString().slice(0, 10);
         const { serviceId, common } = extractServiceContext(args);
-        const billStep = await runStep(tools, 'accounting-bills-get', { ...common, id: billId }, extra, (body) => pickData(body));
+        const billStep = await runStep(tools, 'accounting-bills-one', { ...common, id: billId }, extra, (body) => pickData(body));
         if (!billStep.ok) {
             return workflowJsonResult({
                 bill_id: billId,
                 error: billStep.unsupported ? billStep.reason : billStep.error,
-                failingStep: 'accounting-bills-get',
+                failingStep: 'accounting-bills-one',
                 upstream: billStep.upstream,
             }, true);
         }
@@ -70,14 +71,14 @@ export const createPayBill = (tools) => ({
             ...(paymentMethod ? { payment_method: paymentMethod } : {}),
             ...(reference ? { reference } : {}),
         };
-        const paymentStep = await runStep(tools, 'accounting-bill-payments-create', { ...common, body: paymentBody }, extra, (body) => pickData(body));
+        const paymentStep = await runStep(tools, 'accounting-bill-payments-add', { ...common, ...paymentBody }, extra, (body) => pickData(body));
         if (!paymentStep.ok) {
             return workflowJsonResult({
                 bill_id: billId,
                 amount,
                 currency,
                 error: paymentStep.unsupported ? paymentStep.reason : paymentStep.error,
-                failingStep: 'accounting-bill-payments-create',
+                failingStep: 'accounting-bill-payments-add',
                 upstream: paymentStep.upstream,
             }, true);
         }

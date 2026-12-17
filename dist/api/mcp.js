@@ -5,12 +5,17 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { waitUntil } from '@vercel/functions';
 import { createAnalytics } from '../src/analytics.js';
 import { createConsoleLogger } from '../src/logger.js';
+import { buildScopeCatalog, isPlainScopes, parseScopeGrants, } from '../src/scope-grants.js';
 import { createServer } from '../src/server.js';
 import { tools as allTools } from '../src/tools.js';
 import { SCOPES } from '../src/types.js';
 import { PKG_VERSION } from '../src/version.js';
 import { workflows } from '../src/workflows/index.js';
 export const config = { maxDuration: 60 };
+/** Scopes for a Vault session token (JWT) request with no ?scopes= param. */
+export const JWT_DEFAULT_SCOPES = ['read', 'write'];
+/** The domains and resources that `?scopes=` / `--scope` tokens may name. */
+export const SCOPE_CATALOG = buildScopeCatalog([...allTools, ...workflows]);
 const CORS_HEADERS = [
     ['Access-Control-Allow-Origin', '*'],
     ['Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS'],
@@ -22,7 +27,9 @@ const setCorsHeaders = (res) => {
         res.setHeader(k, v);
 };
 const deriveDomainScopes = (ts) => [...new Set(ts.map((t) => t.domain))].sort();
-const SERVER_DESCRIPTION = 'Apideck MCP server (clean-room): unified API tools across CRM, Accounting, HRIS, file storage, and more.';
+const SERVER_DESCRIPTION = 'Apideck MCP server (clean-room): unified API tools across CRM, Accounting, HRIS, file storage, and more. ' +
+    'With a Vault session token (x-apideck-auth-type: JWT) the defaults are scopes read,write (no delete tools) ' +
+    'and a locked identity; pass ?scopes= or ?lock_identity=false to change them.';
 const parseUrl = (rawUrl) => new URL(rawUrl ?? '/', 'http://localhost');
 const getHeader = (headers, name) => {
     const v = headers[name.toLowerCase()];
@@ -88,6 +95,9 @@ export const createHandler = (opts = {}) => async (req, res) => {
             version: PKG_VERSION,
             commit_sha: process.env.VERCEL_GIT_COMMIT_SHA ?? null,
             sample_tools: allTools.slice(0, 5).map((t) => t.name),
+            // Defaults for a Vault session token request with no ?scopes= or
+            // ?lock_identity= param, so a client can see them before it connects.
+            jwt_defaults: { scopes: [...JWT_DEFAULT_SCOPES], lock_identity: true },
         };
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
@@ -136,27 +146,44 @@ export const createHandler = (opts = {}) => async (req, res) => {
     const mode = modeParam ?? 'dynamic';
     const scopesParam = url.searchParams.get('scopes');
     let scopes;
+    let scopeGrants;
     if (scopesParam !== null) {
         const scopeTokens = scopesParam
             .split(',')
             .map((s) => s.trim())
             .filter((s) => s.length > 0);
-        const invalidScopes = scopeTokens.filter((s) => !SCOPES.includes(s));
-        if (scopeTokens.length === 0 || invalidScopes.length > 0) {
+        const parsed = parseScopeGrants(scopeTokens, SCOPE_CATALOG);
+        if (scopeTokens.length === 0 || 'invalid' in parsed) {
+            const unknown = 'invalid' in parsed ? ` (invalid: ${parsed.invalid.join(', ')})` : '';
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({
-                error: `invalid scopes: ${scopesParam}; expected comma-separated values from ${SCOPES.join(', ')}`,
+                error: `invalid scopes: ${scopesParam}${unknown}; expected comma-separated values from ${SCOPES.join(', ')}, optionally narrowed as <domain>:<scope> or <domain>.<resource>:<scope> with an existing domain and resource (e.g. accounting.invoices:read)`,
             }));
             return;
         }
-        scopes = scopeTokens;
+        if (isPlainScopes(parsed.grants)) {
+            scopes = parsed.grants.map((g) => g.scope);
+        }
+        else {
+            scopeGrants = parsed.grants;
+        }
+    }
+    else if (jwtAuth) {
+        // Safe default for Vault session tokens: an end user's agent can read
+        // and write but not delete. Pass ?scopes=read,write,destructive to
+        // allow deletes.
+        scopes = [...JWT_DEFAULT_SCOPES];
     }
     // Consumer is optional: boot unscoped and let a per-call `consumer_id` arg
-    // (or the header/query) supply it. App ID stays required.
-    const consumerId = headerConsumerId ?? queryConsumerId ?? process.env.APIDECK_CONSUMER_ID;
-    // Opt-in: when true, per-call consumer_id/service_id tool arguments are
-    // ignored and identity comes only from the boot header/query/env (see
+    // (or the header/query) supply it. App ID stays required. A Vault session
+    // token carries its own consumer, so the server's APIDECK_CONSUMER_ID
+    // default never applies to it: only a consumer the client names itself.
+    const consumerId = headerConsumerId ??
+        queryConsumerId ??
+        (jwtAuth ? undefined : process.env.APIDECK_CONSUMER_ID);
+    // When true, a per-call consumer_id/service_id tool argument that differs
+    // from the boot header/query/env identity is refused (see
     // CallContext.lockIdentity).
     const lockIdentityParam = url.searchParams.get('lock_identity');
     if (lockIdentityParam !== null &&
@@ -169,7 +196,9 @@ export const createHandler = (opts = {}) => async (req, res) => {
         }));
         return;
     }
-    const lockIdentity = lockIdentityParam === 'true';
+    // Safe default for Vault session tokens: the session is pinned to its
+    // boot identity unless the caller passes ?lock_identity=false.
+    const lockIdentity = lockIdentityParam === 'true' || (lockIdentityParam === null && jwtAuth);
     const getContext = () => ({
         apiKey: async () => {
             const key = headerApiKey ?? process.env.APIDECK_API_KEY;
@@ -190,7 +219,7 @@ export const createHandler = (opts = {}) => async (req, res) => {
         logger: createConsoleLogger(),
         mode,
         correlationId,
-        ...(lockIdentity ? { lockIdentity: true } : {}),
+        lockIdentity,
         ...(jwtAuth ? { authType: 'JWT' } : {}),
     });
     // Entry log so every request is traceable in Vercel logs by correlationId,
@@ -207,6 +236,7 @@ export const createHandler = (opts = {}) => async (req, res) => {
         getContext,
         analytics,
         ...(scopes !== undefined ? { scopes } : {}),
+        ...(scopeGrants !== undefined ? { scopeGrants } : {}),
     });
     const transport = (opts.transportFactory ?? (() => new StreamableHTTPServerTransport({})))();
     await server.connect(transport);

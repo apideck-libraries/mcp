@@ -54,8 +54,23 @@ export declare const buildDomainIndex: (tools: ReadonlyArray<ToolDefinition>) =>
 export declare const filterTools: (tools: ReadonlyArray<ToolDefinition>, opts: FilterOpts) => FilterResult;
 type MetaHandler = (args: Record<string, unknown>, extra: RequestHandlerExtra<ServerRequest, ServerNotification>) => CallToolResult | Promise<CallToolResult>;
 export type CapabilityResolver = (serviceId: string) => Promise<SupportedResources | null>;
+/**
+ * Resolve capabilities from a consumer's callable connections, for sessions
+ * without a service_id. Unified APIs it cannot pin to one connector are
+ * absent from the result, so their tools stay (fail-open).
+ */
+export type ConsumerCapabilityResolver = (consumerId: string) => Promise<SupportedResources | null>;
+/**
+ * Longest time a call waits for connector detection. After it, the call goes
+ * on as if nothing was detected (fail-open, as before detection existed). The
+ * lookup itself keeps running and fills the cache for the next call.
+ */
+export declare const CONSUMER_DETECTION_BUDGET_MS = 1500;
 export interface ListToolsHandlerOpts {
     resolveCapabilities?: CapabilityResolver;
+    resolveConsumerCapabilities?: ConsumerCapabilityResolver;
+    /** Override for {@link CONSUMER_DETECTION_BUDGET_MS} (tests). */
+    detectionBudgetMs?: number;
 }
 /**
  * Factory for the `list_tools` meta-tool handler.
@@ -80,6 +95,9 @@ export interface ExecuteToolHandlerOpts {
     analytics?: Analytics;
     mode?: MCPMode;
     resolveCapabilities?: CapabilityResolver;
+    resolveConsumerCapabilities?: ConsumerCapabilityResolver;
+    /** Override for {@link CONSUMER_DETECTION_BUDGET_MS} (tests). */
+    detectionBudgetMs?: number;
 }
 /**
  * Factory for `execute_tool` — single-hop dispatch to `tool.handler`. A
@@ -98,9 +116,10 @@ export interface ExecuteToolHandlerOpts {
 export declare const createExecuteToolHandler: (tools: ReadonlyArray<ToolDefinition>, opts?: ExecuteToolHandlerOpts) => MetaHandler;
 /**
  * Factory for `list_scopes` — returns the legacy parity literal
- * `['read','write','destructive']`. Order is contractually fixed; do NOT
- * reuse {@link SCOPES} from `types.ts`.
+ * `['read','write','destructive']`, narrowed to `allowed` when the session
+ * restricts scopes (e.g. `?scopes=` or the Vault session token default).
+ * Order is contractually fixed; do NOT reuse {@link SCOPES} from `types.ts`.
  */
-export declare const createListScopesHandler: () => MetaHandler;
+export declare const createListScopesHandler: (allowed?: ReadonlyArray<MCPScope>) => MetaHandler;
 export {};
 //# sourceMappingURL=meta.d.ts.map
