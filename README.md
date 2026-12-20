@@ -165,6 +165,8 @@ Intent-grouped workflows orchestrate multiple calls behind a single MCP tool —
 | `apideck-pay-bill` | Looks up a vendor bill and creates a bill payment allocated against it, so the accounting system marks the bill (partially) paid. | 2 |
 | `apideck-receive-customer-payment` | Looks up an invoice and creates a customer payment allocated against it, so the accounting system marks the invoice (partially) paid. | 2 |
 | `apideck-onboard-employee` | Converts a hired ATS applicant into an HRIS employee, and optionally moves the applicant to a "hired" stage. | 2–3 |
+| `apideck-plan-account-mapping` | Reads the customer's chart of accounts once and ranks compatible, active accounts for each line your platform posts (revenue categories, taxes, payment methods). Flags inactive look-alikes and proposes the account type to create when nothing fits. Read-only. | 1+ |
+| `apideck-provision-ledger-accounts` | Creates the missing ledger accounts with the right type for each (never `current_liability`, which QuickBooks turns into Accounts Payable), reuses accounts that exist, refuses to duplicate inactive names, and optionally creates the QuickBooks service items that post to them. | 1+ per account |
 
 ---
 

@@ -8,11 +8,15 @@ import { tools as allTools } from '../tools.js';
 import { createMonthEndCloseCheck } from './month-end-close.js';
 import { createOnboardEmployee } from './onboard-employee.js';
 import { createPayBill } from './pay-bill.js';
+import { createPlanAccountMapping } from './plan-account-mapping.js';
+import { createProvisionLedgerAccounts } from './provision-ledger-accounts.js';
 import { createReceiveCustomerPayment } from './receive-customer-payment.js';
 export const workflows = [
     createMonthEndCloseCheck(allTools),
     createPayBill(allTools),
     createReceiveCustomerPayment(allTools),
     createOnboardEmployee(allTools),
+    createPlanAccountMapping(allTools),
+    createProvisionLedgerAccounts(allTools),
 ];
 //# sourceMappingURL=index.js.map

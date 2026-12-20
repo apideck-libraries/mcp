@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0](https://github.com/apideck-libraries/mcp/compare/v1.0.0...v1.1.0) (2026-12-19)
+
+
+### Features
+
+* **workflows:** plan and provision chart-of-accounts mappings ([#277](https://github.com/apideck-libraries/mcp/issues/277)) ([9d4994d](https://github.com/apideck-libraries/mcp/commit/9d4994d2a09cbb7aab7464532bf15fb9af00a950))
+
+
+### Bug Fixes
+
+* **workflows:** declare the tools the chart-of-accounts workflows call ([#281](https://github.com/apideck-libraries/mcp/issues/281)) ([8266374](https://github.com/apideck-libraries/mcp/commit/82663747c16fa1ac4a23cec6b70747525e1f561f))
+
 ## [1.0.0](https://github.com/apideck-libraries/mcp/compare/v0.35.0...v1.0.0) (2026-12-17)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@apideck/mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "mcpName": "com.apideck/mcp",
   "type": "module",
   "packageManager": "pnpm@9.15.4",
@@ -28,6 +28,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
+    "test:live": "pnpm build && node --import tsx --test live/api.live.test.ts",
     "build": "tsc -p tsconfig.build.json",
     "postbuild": "node scripts/postbuild.mjs",
     "prepublishOnly": "pnpm build && node scripts/prepublish-scrub.mjs",
