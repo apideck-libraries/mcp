@@ -16,6 +16,19 @@ export const config = { maxDuration: 60 };
 export const JWT_DEFAULT_SCOPES = ['read', 'write'];
 /** The domains and resources that `?scopes=` / `--scope` tokens may name. */
 export const SCOPE_CATALOG = buildScopeCatalog([...allTools, ...workflows]);
+/**
+ * Whether `code` mode is served over this HTTP endpoint.
+ *
+ * `code` mode runs caller-supplied JavaScript in a `node:vm` context. Node
+ * documents that `node:vm` is not a security mechanism: a script can reach the
+ * host realm — e.g. through the host-realm error of a rejected dynamic
+ * `import()` — and read `process.env` without calling any `apideck.*` method.
+ * This endpoint is an unauthenticated, multi-tenant surface, so code mode is
+ * refused here unless an operator opts in explicitly. Local stdio
+ * (`mcp start --mode code`) is unaffected: there the operator runs their own
+ * scripts with the process's own privileges.
+ */
+const httpCodeModeEnabled = () => process.env.APIDECK_MCP_ENABLE_HTTP_CODE_MODE === 'true';
 const CORS_HEADERS = [
     ['Access-Control-Allow-Origin', '*'],
     ['Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS'],
@@ -90,7 +103,9 @@ export const createHandler = (opts = {}) => async (req, res) => {
             name: 'apideck-mcp',
             description: SERVER_DESCRIPTION,
             tools: allTools.length + workflows.length,
-            modes: ['static', 'dynamic', 'code'],
+            modes: httpCodeModeEnabled()
+                ? ['static', 'dynamic', 'code']
+                : ['static', 'dynamic'],
             scopes: deriveDomainScopes(allTools),
             version: PKG_VERSION,
             commit_sha: process.env.VERCEL_GIT_COMMIT_SHA ?? null,
@@ -144,6 +159,18 @@ export const createHandler = (opts = {}) => async (req, res) => {
         return;
     }
     const mode = modeParam ?? 'dynamic';
+    // Refuse code mode on the HTTP surface unless an operator opts in. See
+    // httpCodeModeEnabled: node:vm is not a trust boundary, so caller-supplied
+    // scripts are not served to an unauthenticated endpoint by default.
+    if (mode === 'code' && !httpCodeModeEnabled()) {
+        createConsoleLogger().info('mcp.code_mode_refused', { correlationId });
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({
+            error: 'code mode is disabled on this endpoint. Use mode=dynamic, or run the server locally over stdio with --mode code.',
+        }));
+        return;
+    }
     const scopesParam = url.searchParams.get('scopes');
     let scopes;
     let scopeGrants;

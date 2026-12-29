@@ -344,7 +344,9 @@ You can combine dynamic mode with a scope filter:
 Code mode exposes two tools instead of 380+. Designed for agents that prefer calling endpoints as methods rather than tool calls:
 
 1. **`apideck_search`** — find endpoints by substring, returns camelCase method names
-2. **`apideck_run`** — execute a JS script with `apideck.<methodName>` bound to live endpoint dispatchers, sandboxed in `node:vm`
+2. **`apideck_run`** — execute a JS script with `apideck.<methodName>` bound to live endpoint dispatchers, run in a `node:vm` context
+
+> **Security:** `node:vm` is not a security boundary — a script can reach the host realm (for example through a rejected dynamic `import()`) and read `process.env`. Code mode is therefore **off by default on the HTTP endpoint**; enable it only on a trusted, authenticated deployment by setting `APIDECK_MCP_ENABLE_HTTP_CODE_MODE=true`. The local stdio server (`mcp start --mode code`) runs your own scripts with the process's privileges and is unaffected.
 
 ```
 apideck_search("invoices")

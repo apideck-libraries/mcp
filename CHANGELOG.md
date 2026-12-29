@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0](https://github.com/apideck-libraries/mcp/compare/v1.1.0...v1.2.0) (2026-12-23)
+
+
+### Features
+
+* **spec:** regenerate tools from OpenAPI 50742277425 ([#284](https://github.com/apideck-libraries/mcp/issues/284)) ([d335199](https://github.com/apideck-libraries/mcp/commit/d335199d2a180245b51529fc7906b4471b496f56))
+
+
+### Bug Fixes
+
+* **code-tools:** close node:vm sandbox escape in apideck_run ([#286](https://github.com/apideck-libraries/mcp/issues/286)) ([f46722f](https://github.com/apideck-libraries/mcp/commit/f46722f8b9aad29cc4515f7cb25263db7153ec86))
+
 ## [1.1.0](https://github.com/apideck-libraries/mcp/compare/v1.0.0...v1.1.0) (2026-12-19)
 
 

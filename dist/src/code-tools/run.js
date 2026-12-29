@@ -124,60 +124,94 @@ export const createRunTool = (endpointTools, opts = {}) => ({
             ...(opts.analytics ? { analytics: opts.analytics } : {}),
             ...(opts.mode ? { mode: opts.mode } : {}),
         });
-        const ctx = vm.createContext({ apideck, console: captureConsole });
-        // Bootstrap: replace each host-realm callable on `apideck` and
-        // `console` with a vm-realm wrapper that closes over the original.
-        // Without this, `apideck.foo.constructor` / `console.log.constructor`
-        // resolve to the host's Function realm, allowing user scripts to
-        // construct functions that run in the host context (with access to
-        // process, require, etc.). After the wrap, `.constructor` resolves
-        // to the vm-realm Function — `Function('return require')()` returns
-        // undefined inside the sandbox.
+        // The sandbox object is the vm global. Give it a null prototype so the
+        // global does not inherit from the host realm's `Object.prototype`:
+        // otherwise `globalThis.constructor` is the host `Object` and
+        // `globalThis.constructor.constructor` is the host `Function`, a bridge
+        // into the host realm. `Object.create(null)` closes that originally
+        // reported path on its own (no `setPrototypeOf(globalThis, null)` is
+        // needed, and that call would break scripts that use inherited global
+        // members such as `toString`/`hasOwnProperty`).
+        const sandbox = Object.create(null);
+        sandbox.apideck = apideck;
+        sandbox.console = captureConsole;
+        const ctx = vm.createContext(sandbox);
+        // IMPORTANT: node:vm is NOT a security boundary (see the Node docs). This
+        // bootstrap raises the bar but cannot seal the realm — a script can still
+        // reach the host realm through, e.g., the host-realm error of a rejected
+        // dynamic `import()`, which no node:vm option keeps in the vm realm. The
+        // trust boundary is the deployment: the HTTP endpoint refuses code mode
+        // unless an operator opts in (api/mcp.ts, httpCodeModeEnabled); local
+        // stdio runs the operator's own scripts with the process's privileges.
         //
-        // The `apideck.*` wrapper additionally marshals every value that
-        // crosses host→vm back into the vm realm (#174 Finding 1): the
-        // host-realm Promise/value/Error an endpoint dispatch returns would
-        // otherwise expose `<hostObj>.constructor.constructor` → host Function
-        // → host process. We re-realm the resolved value via vm-realm JSON and
-        // re-throw failures as a vm-realm Error carrying `.message`, a primitive
-        // `.status` and a vm-realm JSON clone of `.body` (#236), so no host-realm
-        // reference is ever handed to the script. `Promise`/`JSON`
-        // here are vm-realm globals because the bootstrap runs in the context.
+        // What the bootstrap does do:
+        // - Re-wrap each host-realm callable on `apideck`/`console` into a vm-realm
+        //   function, so `apideck.foo.constructor` / `console.log.constructor`
+        //   resolve to the vm-realm Function, not the host's.
+        // - Marshal every value that crosses host→vm back into the vm realm
+        //   (#174 Finding 1): a resolved endpoint value is re-realmed via captured
+        //   JSON, and a failure is re-thrown as a vm-realm Error carrying only the
+        //   message string, a primitive `.status` and a JSON clone of `.body`
+        //   (#236). No host-realm reference is handed to the script.
+        // - Catch any throw from a host `console` member (e.g. a cyclic argument
+        //   that makes the host stringifier fail) and re-throw a vm-realm Error, so
+        //   the host error object never reaches the script.
+        // Members are captured here, in the realm, before the user script runs, so
+        // reassigning a global (e.g. `JSON.stringify = ...`) cannot intercept a
+        // host value mid-marshal. `node:vm` still cannot defend against the
+        // `Promise`/`Symbol.species` and dynamic-import paths; the endpoint gate
+        // does.
         const bootstrap = `
       (() => {
-        const wrapAll = (originalRef) => {
+        const RealmError = Error;
+        const RealmString = String;
+        const reflectApply = Reflect.apply;
+        const objectKeys = Object.keys;
+        const jsonParse = JSON.parse;
+        const jsonStringify = JSON.stringify;
+        const promiseResolve = Promise.resolve.bind(Promise);
+        const promiseThen = Promise.prototype.then;
+        const toVmError = (e) => {
+          const err = new RealmError(
+            e && e.message ? RealmString(e.message) : RealmString(e),
+          );
+          if (e && typeof e.status === 'number') err.status = e.status;
+          if (e && e.body !== undefined) {
+            // Unclonable body: drop it, keep message + status.
+            try { err.body = jsonParse(jsonStringify(e.body)); } catch (_) {}
+          }
+          return err;
+        };
+        const wrapConsole = (originalRef) => {
           const wrapped = Object.create(null);
-          for (const k of Object.keys(originalRef)) {
+          for (const k of objectKeys(originalRef)) {
             const fn = originalRef[k];
-            wrapped[k] = function(...args) { return fn.apply(undefined, args); };
+            wrapped[k] = function(...args) {
+              try { return reflectApply(fn, undefined, args); }
+              catch (e) { throw toVmError(e); }
+            };
           }
           return wrapped;
         };
         const wrapApideck = (originalRef) => {
           const wrapped = Object.create(null);
-          for (const k of Object.keys(originalRef)) {
+          for (const k of objectKeys(originalRef)) {
             const fn = originalRef[k];
             wrapped[k] = function(...args) {
-              return Promise.resolve()
-                .then(() => fn.apply(undefined, args))
-                .then(
-                  (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))),
-                  (e) => {
-                    const err = new Error(e && e.message ? String(e.message) : String(e));
-                    if (e && typeof e.status === 'number') err.status = e.status;
-                    if (e && e.body !== undefined) {
-                      // Unclonable body: drop it, keep message + status.
-                      try { err.body = JSON.parse(JSON.stringify(e.body)); } catch {}
-                    }
-                    throw err;
-                  }
-                );
+              const p0 = promiseResolve();
+              const p1 = reflectApply(promiseThen, p0, [
+                () => reflectApply(fn, undefined, args),
+              ]);
+              return reflectApply(promiseThen, p1, [
+                (v) => (v === undefined ? undefined : jsonParse(jsonStringify(v))),
+                (e) => { throw toVmError(e); },
+              ]);
             };
           }
           return wrapped;
         };
         globalThis.apideck = wrapApideck(globalThis.apideck);
-        globalThis.console = wrapAll(globalThis.console);
+        globalThis.console = wrapConsole(globalThis.console);
       })();
     `;
         vm.runInContext(bootstrap, ctx);
